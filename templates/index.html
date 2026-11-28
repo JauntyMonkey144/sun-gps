@@ -35,11 +35,17 @@
     #cancelBtn { background: #dc3545; color: white; }
     #captureBtn { background: var(--sun-orange-dark); color: white; }
     #retakeBtn { background: orange; color: white; display:none; }
-    #cameraBox { margin-top: 10px; max-width: 400px; }
+    #cameraBox { margin-top: 10px; max-width: 400px; position: relative; }
+    #cameraBox video { width: 100%; } /* Video phủ hết khung để icon luôn nằm trên hình */
     video, img, canvas { margin-top: 10px; border: 1px solid #ccc; border-radius: 5px;
                          max-width: 100%; height: auto; display: block; }
     #video.mirror { transform: scaleX(-1); } /* Chỉ lật ảnh khi dùng cam trước (selfie) */
-    #switchCamBtn { background: #6c757d; color: white; display:none; }
+    /* Nút đổi camera: icon tròn nằm ở góc trên bên phải khung hình */
+    #confirmBox #switchCamBtn { display: none; position: absolute; top: 20px; right: 10px; z-index: 2;
+        width: 42px; height: 42px; padding: 0; margin: 0; border: none; border-radius: 50%;
+        background: rgba(0, 0, 0, 0.45); color: #fff; font-size: 20px; line-height: 42px; text-align: center; }
+    #confirmBox #switchCamBtn:hover, #confirmBox #switchCamBtn:active { background: rgba(0, 0, 0, 0.65); }
+    #confirmBox #switchCamBtn:disabled { opacity: 0.5; }
     #preview { display:none; object-fit: cover; }
     input[type="number"],
     input[type="text"],
@@ -166,13 +172,13 @@
           </div>
           <div id="cameraBox">
             <video id="video" class="mirror" autoplay playsinline muted></video>
+            <button id="switchCamBtn" type="button" title="Đổi camera" aria-label="Đổi camera"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:middle"><path d="M20 7h-3l-2-3H9L7 7H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h16a1 1 0 0 0 1-1V8a1 1 0 0 0-1-1z"/><path d="M9 13a3 3 0 0 1 5.2-2"/><path d="M15 15a3 3 0 0 1-5.2 2"/><path d="M14.5 9.5v1.7h-1.7"/><path d="M9.5 18.5v-1.7h1.7"/></svg></button>
             <canvas id="canvas" style="display:none;"></canvas>
             <img id="preview" />
           </div>
           <div>
             <button id="captureBtn" data-i18n="btn_capture">📷 Chụp ảnh</button>
             <button id="retakeBtn" data-i18n="btn_retake">🔄 Chụp lại</button>
-            <button id="switchCamBtn" type="button" data-i18n="btn_switch_cam">🔁 Đổi camera</button>
           </div>
         </div>
         <div id="leaveSection" style="display:none;">

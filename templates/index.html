@@ -38,7 +38,8 @@
     #cameraBox { margin-top: 10px; max-width: 400px; }
     video, img, canvas { margin-top: 10px; border: 1px solid #ccc; border-radius: 5px;
                          max-width: 100%; height: auto; display: block; }
-    #video { transform: scaleX(-1); } /* Flip video feed horizontally */
+    #video.mirror { transform: scaleX(-1); } /* Chỉ lật ảnh khi dùng cam trước (selfie) */
+    #switchCamBtn { background: #6c757d; color: white; display:none; }
     #preview { display:none; object-fit: cover; }
     input[type="number"],
     input[type="text"],
@@ -164,13 +165,14 @@
             <textarea id="checkinNote" rows="5" placeholder="Thêm ghi chú cho lần chấm công..." data-i18n-ph="note_checkin_ph"></textarea>
           </div>
           <div id="cameraBox">
-            <video id="video" autoplay playsinline></video>
+            <video id="video" class="mirror" autoplay playsinline muted></video>
             <canvas id="canvas" style="display:none;"></canvas>
             <img id="preview" />
           </div>
           <div>
             <button id="captureBtn" data-i18n="btn_capture">📷 Chụp ảnh</button>
             <button id="retakeBtn" data-i18n="btn_retake">🔄 Chụp lại</button>
+            <button id="switchCamBtn" type="button" data-i18n="btn_switch_cam">🔁 Đổi camera</button>
           </div>
         </div>
         <div id="leaveSection" style="display:none;">

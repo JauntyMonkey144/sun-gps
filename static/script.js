@@ -5,6 +5,7 @@ let actionType = null;
 let selectedCheckType = null;
 let checkinState = 0; // 0: Bắt đầu, 1: Đã chọn CheckIn/Out, 2: Sẵn sàng gửi
 let cameraStream = null; // Biến để quản lý luồng camera
+let currentFacing = "user"; // "user" = cam trước (selfie), "environment" = cam sau
 
 // ============================================================
 //  ĐA NGÔN NGỮ (i18n) - VI / EN  (chỉ thêm chức năng, không đổi giao diện)
@@ -23,7 +24,7 @@ const I18N = {
     task_other_ph: "Nhập công việc khác...",
     note_label: "Ghi chú:", note_checkin_ph: "Thêm ghi chú cho lần chấm công...",
     note_leave_ph: "Thêm ghi chú cho đơn nghỉ phép...",
-    btn_capture: "📷 Chụp ảnh", btn_retake: "🔄 Chụp lại",
+    btn_capture: "📷 Chụp ảnh", btn_retake: "🔄 Chụp lại", btn_switch_cam: "🔁 Đổi camera",
     leave_type: "Loại nghỉ phép:", leave_single: "Nghỉ 1 ngày", leave_multi: "Nghỉ nhiều ngày",
     leave_date: "Ngày nghỉ:", session_label: "Buổi:",
     session_morning: "Sáng", session_afternoon: "Chiều", session_full: "Cả ngày",
@@ -50,7 +51,7 @@ const I18N = {
     task_other_ph: "Enter other task...",
     note_label: "Note:", note_checkin_ph: "Add a note for this check-in...",
     note_leave_ph: "Add a note for the leave request...",
-    btn_capture: "📷 Take photo", btn_retake: "🔄 Retake",
+    btn_capture: "📷 Take photo", btn_retake: "🔄 Retake", btn_switch_cam: "🔁 Switch camera",
     leave_type: "Leave type:", leave_single: "One day", leave_multi: "Multiple days",
     leave_date: "Leave date:", session_label: "Session:",
     session_morning: "Morning", session_afternoon: "Afternoon", session_full: "Full day",
@@ -122,6 +123,36 @@ function stopCamera() {
     if (cameraStream) {
         cameraStream.getTracks().forEach(track => track.stop());
         cameraStream = null;
+    }
+}
+
+/** Bật camera theo hướng: "user" (trước) hoặc "environment" (sau) */
+async function startCamera(facing) {
+    stopCamera();
+    const video = document.getElementById("video");
+    const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: facing } },
+        audio: false
+    });
+    cameraStream = stream;
+    video.srcObject = stream;
+    // Xác định hướng thực tế (máy tính thường không có cam sau)
+    const settings = stream.getVideoTracks()[0].getSettings ? stream.getVideoTracks()[0].getSettings() : {};
+    currentFacing = settings.facingMode || facing;
+    video.classList.toggle("mirror", currentFacing !== "environment");
+    updateSwitchCamButton();
+}
+
+/** Chỉ hiện nút đổi camera khi thiết bị có từ 2 camera trở lên */
+async function updateSwitchCamButton() {
+    const btn = document.getElementById("switchCamBtn");
+    if (!btn) return;
+    try {
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const cams = devices.filter(d => d.kind === "videoinput");
+        btn.style.display = (cams.length > 1 && !capturedImage) ? "inline-block" : "none";
+    } catch (e) {
+        btn.style.display = capturedImage ? "none" : "inline-block";
     }
 }
 
@@ -224,6 +255,8 @@ function resetForm() {
     if (document.getElementById("video")) document.getElementById("video").style.display = "block";
     document.getElementById("retakeBtn").style.display = "none";
     document.getElementById("captureBtn").style.display = "inline-block";
+    currentFacing = "user";
+    if (document.getElementById("switchCamBtn")) document.getElementById("switchCamBtn").style.display = "none";
 
     // 6. Reset các nút Check In/Out
     document.getElementById("checkInOutBox").style.display = "none";
@@ -359,15 +392,21 @@ document.addEventListener("DOMContentLoaded", function() {
         canvas.width = video.videoWidth;
         canvas.height = video.videoHeight;
         const context = canvas.getContext("2d");
-        context.scale(-1, 1);
-        context.drawImage(video, 0, 0, -canvas.width, canvas.height);
-        context.scale(1, 1); // (Sửa lỗi lật ảnh)
+        context.setTransform(1, 0, 0, 1, 0, 0);
+        if (currentFacing !== "environment") {
+            // Cam trước: lật ngang để ảnh giống như soi gương
+            context.translate(canvas.width, 0);
+            context.scale(-1, 1);
+        }
+        context.drawImage(video, 0, 0, canvas.width, canvas.height);
+        context.setTransform(1, 0, 0, 1, 0, 0);
         capturedImage = canvas.toDataURL("image/jpeg", 0.7);
         video.style.display = "none";
         document.getElementById("preview").src = capturedImage;
         document.getElementById("preview").style.display = "block";
         document.getElementById("captureBtn").style.display = "none";
         document.getElementById("retakeBtn").style.display = "inline-block";
+        document.getElementById("switchCamBtn").style.display = "none";
     });
 
     document.getElementById("retakeBtn").addEventListener("click", function (e) {
@@ -377,6 +416,24 @@ document.addEventListener("DOMContentLoaded", function() {
         document.getElementById("video").style.display = "block";
         document.getElementById("retakeBtn").style.display = "none";
         document.getElementById("captureBtn").style.display = "inline-block";
+        updateSwitchCamButton();
+    });
+
+    document.getElementById("switchCamBtn").addEventListener("click", async function (e) {
+        e.preventDefault();
+        const btn = this;
+        const previous = currentFacing;
+        const next = (currentFacing === "environment") ? "user" : "environment";
+        btn.disabled = true;
+        try {
+            await startCamera(next);
+        } catch (err) {
+            console.error("Lỗi đổi camera:", err);
+            showStatusMessage("❌ Không thể đổi camera.", true);
+            try { await startCamera(previous); } catch (e2) { console.error(e2); }
+        } finally {
+            btn.disabled = false;
+        }
     });
 
     // --- Gán sự kiện cho nút Xác nhận (Confirm) ---
@@ -399,11 +456,7 @@ document.addEventListener("DOMContentLoaded", function() {
                     currentAddress = await getAddress(currentLat, currentLng);
                     document.getElementById("addrInfo").innerText = t("addr_prefix") + currentAddress;
                     document.getElementById("checkinSection").style.display = "block";
-                    navigator.mediaDevices.getUserMedia({ video: true })
-                        .then(stream => {
-                            cameraStream = stream;
-                            document.getElementById("video").srcObject = stream;
-                        })
+                    startCamera(currentFacing)
                         .catch(err => { console.error("Lỗi camera:", err); });
 
                     checkinState = 2;

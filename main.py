@@ -15,14 +15,6 @@ import firebase_admin
 from firebase_admin import credentials, messaging
 from apscheduler.schedulers.background import BackgroundScheduler
 
-from markupsafe import escape
-
-
-def h(value):
-    """Escape dữ liệu trước khi chèn vào HTML/email (chống XSS)."""
-    return escape("" if value is None else value)
-
-
 # ---- Configure Logging ----
 logging.basicConfig(level=logging.INFO) # Đổi sang INFO
 logger = logging.getLogger(__name__)
@@ -30,17 +22,14 @@ logger = logging.getLogger(__name__)
 # ---- Init App ----
 app = Flask(__name__, static_folder="static", template_folder="templates")
 app.secret_key = os.environ['SECRET_KEY']
+CORS(app)
 
 # ---- Cấu hình Domain chính cho ứng dụng ----
 SERVER_NAME = os.environ.get("SERVER_NAME")
 app.config["SERVER_NAME"] = SERVER_NAME
 app.config["PREFERRED_URL_SCHEME"] = "https"
 # (THÊM MỚI) Dùng cho link trong thông báo đẩy
-BASE_URL = f"https://{SERVER_NAME}"
-
-# ---- CORS: chỉ cho phép chính domain của app (thêm domain khác qua biến CORS_ORIGINS, cách nhau dấu phẩy) ----
-CORS_ORIGINS = [o.strip() for o in os.environ.get("CORS_ORIGINS", BASE_URL).split(",") if o.strip()]
-CORS(app, origins=CORS_ORIGINS)
+BASE_URL = f"https://{SERVER_NAME}" 
 
 # ---- Timezone VN ----
 VN_TZ = ZoneInfo("Asia/Ho_Chi_Minh") # <<< SỬA DÒNG NÀY
@@ -126,46 +115,6 @@ FINAL_CC_LISTS = {
 
 # ---- Thời gian hết hạn token duyệt (7 ngày) (GIỮ NGUYÊN) ----
 APPROVAL_EXPIRY_DAYS = 7
-
-# ---- Trạng thái khi đơn quá hạn duyệt ----
-EXPIRED_STATUS = "Hết hạn duyệt"
-
-
-def _to_aware(dt):
-    """MongoDB trả về datetime không có múi giờ (UTC) -> gắn lại UTC để so sánh."""
-    if isinstance(dt, datetime) and dt.tzinfo is None:
-        return dt.replace(tzinfo=timezone.utc)
-    return dt
-
-
-def get_approval_expiry(record):
-    """Hạn duyệt: ApprovalExpiry, hoặc CreationTime + APPROVAL_EXPIRY_DAYS với đơn cũ."""
-    expiry = _to_aware(record.get("ApprovalExpiry"))
-    if isinstance(expiry, datetime):
-        return expiry
-    created = _to_aware(record.get("CreationTime"))
-    if isinstance(created, datetime):
-        return created + timedelta(days=APPROVAL_EXPIRY_DAYS)
-    return None
-
-
-def is_approval_expired(record):
-    expiry = get_approval_expiry(record)
-    return expiry is not None and datetime.now(timezone.utc) > expiry
-
-
-def expire_leave_request(record):
-    """Chuyển đơn "Chờ duyệt" đã quá hạn sang EXPIRED_STATUS (không gửi email).
-    Trả về True nếu đơn vừa được chuyển trạng thái."""
-    result = db.alt_checkins.update_one(
-        {"_id": record["_id"], "Status": "Chờ duyệt"},
-        {"$set": {"Status": EXPIRED_STATUS, "ExpiredAt": datetime.now(VN_TZ)}}
-    )
-    if result.modified_count == 0:
-        return False
-    logger.info(f"⌛ Đơn nghỉ phép {record.get('_id')} đã hết hạn duyệt.")
-    return True
-
 
 # ---- Cấu hình thời gian nhắc nhở (5 phút để test) (GIỮ NGUYÊN) ----
 REMINDER_INTERVAL_MINUTES = 5
@@ -259,11 +208,11 @@ def send_approval_notification(record, is_reminder=False):
         leave_note_display = record.get("LeaveNote") or "Không có ghi chú"
         body = f"""
             <h3 style="color: #333; font-size: 20px; margin-bottom: 15px;">Yêu cầu nghỉ phép cần bạn duyệt</h3>
-            <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Nhân viên:</strong> {h(emp_name)} ({h(emp_id)})</p>
-            <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Phòng ban:</strong> {h(department)}</p>
-            <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Ngày nghỉ:</strong> {h(record['DisplayDate'])}</p>
-            <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Lý do:</strong> {h(record['Reason'])}</p>
-            <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Ghi chú của nhân viên:</strong> {h(leave_note_display)}</p>
+            <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Nhân viên:</strong> {emp_name} ({emp_id})</p>
+            <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Phòng ban:</strong> {department}</p>
+            <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Ngày nghỉ:</strong> {record['DisplayDate']}</p>
+            <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Lý do:</strong> {record['Reason']}</p>
+            <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Ghi chú của nhân viên:</strong> {leave_note_display}</p>
         """
         # Thêm thông tin người duyệt trước nếu đây là bước thứ 2 trở đi
         if current_idx > 0:
@@ -276,8 +225,8 @@ def send_approval_notification(record, is_reminder=False):
                 prev_approver_note = note_parts[1] if len(note_parts) > 1 else "Không có ghi chú"
                 
                 body += f"""
-                    <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Đã duyệt bởi:</strong> {h(prev_approver_name)} lúc {h(prev_approval_time)}</p>
-                    <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Ghi chú của người duyệt trước:</strong> {h(prev_approver_note)}</p>
+                    <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Đã duyệt bởi:</strong> {prev_approver_name} lúc {prev_approval_time}</p>
+                    <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Ghi chú của người duyệt trước:</strong> {prev_approver_note}</p>
                 """
         body += f"""
             <p style="margin: 25px 0;">
@@ -464,10 +413,6 @@ def schedule_overdue_leave_reminder():
         for record in overdue_requests:
             try:
                 emp_name = record.get("EmployeeName", "N/A")
-                # Đơn đã quá hạn duyệt: đóng đơn, báo nhân viên, không nhắc nữa
-                if is_approval_expired(record):
-                    expire_leave_request(record)
-                    continue
                 logger.info(f"Gửi nhắc nhở cho đơn của: {emp_name}...")
                 
                 # 3. Tái sử dụng hàm gửi mail cũ, với cờ is_reminder=True
@@ -513,7 +458,7 @@ def render_flash_messages():
     messages_html = ""
     for category, message in get_flashed_messages(with_categories=True):
         color = "green" if category == "success" else "red"
-        messages_html += f'<p style="color: {color}; margin: 10px 0; padding: 5px; background: #f8f9fa; border-radius: 4px;">{h(message)}</p>'
+        messages_html += f'<p style="color: {color}; margin: 10px 0; padding: 5px; background: #f8f9fa; border-radius: 4px;">{message}</p>'
     return messages_html
 
 # ---- Hàm lấy tên người dùng từ email (GIỮ NGUYÊN) ----
@@ -540,7 +485,7 @@ def login():
             session["username"] = admin.get("username", email.split("@")[0])
             session["admin_id"] = str(admin["_id"])
             flash(f"Đăng nhập thành công! Chào {session['username']}", "success")
-            if next_url and next_url.startswith('/') and not next_url.startswith('//') and '\\' not in next_url:
+            if next_url and next_url.startswith('/'):
                 return redirect(next_url)
             return redirect(url_for("leave_requests"))
         else:
@@ -557,7 +502,7 @@ def login():
     h2 {{ text-align: center; color: #333; }}
     </style></head><body><div class="container">
     <h2>🔐 Đăng nhập Admin</h2>{render_flash_messages()}
-    <form method="POST"><input type="hidden" name="next" value="{h(next_url)}">
+    <form method="POST"><input type="hidden" name="next" value="{next_url}">
     <input type="email" name="email" placeholder="Email đăng nhập" required>
     <input type="password" name="password" placeholder="Mật khẩu" required>
     <button type="submit">Đăng nhập</button></form>
@@ -570,9 +515,6 @@ def leave_requests():
     pending_requests = list(db.alt_checkins.find({"Status": "Chờ duyệt"}).sort("CreationTime", -1))
     rows_html = ""
     for req in pending_requests:
-        if is_approval_expired(req):
-            expire_leave_request(req)
-            continue
         emp = req.get("EmployeeName", "N/A")
         emp_id = req.get("EmployeeId", "")
         department = req.get("Department", "N/A")
@@ -592,9 +534,9 @@ def leave_requests():
         current_approver_email = req.get("ApprovalWorkflow", [])[current_approver_idx] if req.get("ApprovalWorkflow") else "N/A"
         current_approver_name = get_username_from_email(current_approver_email)
         rows_html += f"""
-        <tr><td>{h(emp)}</td><td>{h(emp_id)}</td><td>{h(department)}</td><td>{h(create_time_str)}</td>
-            <td>{h(leave_date)}</td><td>{h(reason)}</td><td>{h(status)} (Duyệt bởi: {h(current_approver_name)})</td>
-            <td><a href="/approve/{h(token)}" class="btn-detail">Chi tiết</a></td>
+        <tr><td>{emp}</td><td>{emp_id}</td><td>{department}</td><td>{create_time_str}</td>
+            <td>{leave_date}</td><td>{reason}</td><td>{status} (Duyệt bởi: {current_approver_name})</td>
+            <td><a href="/approve/{token}" class="btn-detail">Chi tiết</a></td>
         </tr>"""
     return f"""
     <!DOCTYPE html><html lang="vi"><head><meta charset="UTF-8"><title>Danh sách đơn xin nghỉ</title><style>
@@ -609,7 +551,7 @@ def leave_requests():
     </style></head><body><div class="container">
         <div class="header-bar">
             <h2>Danh sách đơn xin nghỉ chờ duyệt</h2>
-            <div><span>Xin chào, {h(session.get('username'))}</span>
+            <div><span>Xin chào, {session.get('username')}</span>
                     <a href="{url_for('logout')}" class="logout-btn">Đăng xuất</a>
             </div>
         </div>
@@ -636,7 +578,7 @@ def forgot_password():
             username = user.get("username", "bạn")
 
             body = f"""
-                <p>Chào {h(username)},</p>
+                <p>Chào {username},</p>
                 <p>Chúng tôi đã nhận được yêu cầu đặt lại mật khẩu cho tài khoản của bạn.</p>
                 <p>Vui lòng nhấp vào liên kết dưới đây để tạo một mật khẩu mới:</p>
                 <a href="{reset_url}" style="display: inline-block; padding: 12px 24px; background-color: #007bff; color: #ffffff; text-decoration: none; border-radius: 5px; font-size: 16px; font-weight: bold;">Reset</a>
@@ -779,33 +721,21 @@ def sw():
     )
 
 # ---- (THÊM MỚI) API Endpoint để đăng ký FCM token ----
-MAX_TOKENS_PER_EMPLOYEE = 5
-
 @app.route("/api/register-token", methods=["POST"])
 def register_token():
-    data = request.get_json(silent=True) or {}
+    data = request.get_json()
     emp_id = data.get("EmployeeId")
     token = data.get("token")
-
-    if not isinstance(emp_id, str) or not isinstance(token, str) or not emp_id or not token:
+    
+    if not emp_id or not token:
         logger.warning(f"Đăng ký token thất bại: Thiếu EmployeeId hoặc token.")
         return jsonify({"message": "Thiếu thông tin"}), 400
-
-    # Token FCM là chuỗi dài vài trăm ký tự, chỉ gồm chữ, số và : _ -
-    if not (20 <= len(token) <= 4096) or not all(c.isalnum() or c in ":_-" for c in token):
-        return jsonify({"message": "Token không hợp lệ"}), 400
-
-    # Chỉ nhận token cho nhân viên có trong danh sách
-    if not db.idx_collection.find_one({"EmployeeId": emp_id}, {"_id": 1}):
-        return jsonify({"message": "Mã nhân viên không hợp lệ"}), 404
-
+    
     try:
-        # Mỗi thiết bị chỉ thuộc về 1 nhân viên: gỡ token khỏi mọi nhân viên (kể cả chính mình) trước
-        db.fcm_tokens.update_many({"tokens": token}, {"$pull": {"tokens": token}})
-        # Giữ tối đa MAX_TOKENS_PER_EMPLOYEE thiết bị gần nhất cho mỗi nhân viên
+        # Sử dụng $addToSet để thêm token vào mảng mà không bị trùng lặp
         db.fcm_tokens.update_one(
             {"EmployeeId": emp_id},
-            {"$push": {"tokens": {"$each": [token], "$slice": -MAX_TOKENS_PER_EMPLOYEE}}},
+            {"$addToSet": {"tokens": token}},
             upsert=True  # Tạo mới document nếu EmployeeId chưa tồn tại
         )
         logger.info(f"✅ Token FCM đã được đăng ký/cập nhật cho EmployeeId: {emp_id}")
@@ -985,22 +915,6 @@ def leave_request():
 @login_required
 def approve_leave(token):
     record = db.alt_checkins.find_one({"ApprovalToken": token})
-    # Link duyệt chỉ có hiệu lực APPROVAL_EXPIRY_DAYS ngày
-    if record and record.get("Status") == "Chờ duyệt" and is_approval_expired(record):
-        expire_leave_request(record)
-        record = db.alt_checkins.find_one({"_id": record["_id"]})
-    if record and record.get("Status") == EXPIRED_STATUS:
-        return f"""
-        <!DOCTYPE html><html lang="vi"><head><meta charset="UTF-8"><title>Yêu cầu đã hết hạn</title><style>
-        body{{font-family:Arial,sans-serif; background:#f4f6f9; padding:20px;}}
-        .container{{max-width:600px; margin:40px auto; padding:30px; background:white; border-radius:10px; box-shadow:0 2px 10px rgba(0,0,0,0.1);}}
-        a{{color:#007bff; text-decoration:none;}}
-        </style></head><body><div class="container">
-        <h2>⌛ Yêu cầu đã hết hạn duyệt</h2>
-        <p>Yêu cầu nghỉ phép của <strong>{h(record.get('EmployeeName'))}</strong> ({h(record.get('DisplayDate'))})
-        không được xử lý trong {APPROVAL_EXPIRY_DAYS} ngày nên đã hết hạn. Nhân viên cần gửi lại yêu cầu mới.</p>
-        <a href="/leave-requests">Quay lại danh sách</a></div></body></html>
-        """
     if not record or record.get("Status", "") != "Chờ duyệt":
         status = record.get("Status", "Không rõ trạng thái") if record else "Không rõ trạng thái"
         approver_name = "Unknown"
@@ -1028,8 +942,8 @@ def approve_leave(token):
         a{{color:#007bff; text-decoration:none;}}
         </style></head><body><div class="container">
         <h2>📋 Trạng thái yêu cầu</h2>
-        <p>Yêu cầu này đã {h(action_text)} bởi <strong>{h(approver_name)}</strong> vào lúc {h(approval_date_str)}.</p>
-        <p>Trạng thái cuối cùng: <strong>{h(status)}</strong>.</p>
+        <p>Yêu cầu này đã {action_text} bởi <strong>{approver_name}</strong> vào lúc {approval_date_str}.</p>
+        <p>Trạng thái cuối cùng: <strong>{status}</strong>.</p>
         <a href="/leave-requests">Quay lại danh sách</a></div></body></html>
         """
 
@@ -1047,7 +961,7 @@ def approve_leave(token):
         </style></head><body><div class="container">
         <h2>❌ Lỗi quyền truy cập</h2>
         <p>Bạn không có quyền duyệt yêu cầu này ở bước hiện tại.</p>
-        <p>Người duyệt tiếp theo: {h(current_approver_name)}</p>
+        <p>Người duyệt tiếp theo: {current_approver_name}</p>
         <a href="/leave-requests">Quay lại danh sách</a></div></body></html>
         """
     if request.method == "POST":
@@ -1079,13 +993,13 @@ def approve_leave(token):
             subject = f"Yêu cầu nghỉ phép bị từ chối - {emp_name}"
             body = f"""
                 <h3 style="color: #333; font-size: 20px; margin-bottom: 15px;">Yêu cầu nghỉ phép bị từ chối</h3>
-                <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Nhân viên:</strong> {h(emp_name)} ({h(record['EmployeeId'])})</p>
-                <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Phòng ban:</strong> {h(department)}</p>
-                <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Ngày nghỉ:</strong> {h(record['DisplayDate'])}</p>
-                <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Lý do xin nghỉ:</strong> {h(record['Reason'])}</p>
-                <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Ghi chú của nhân viên:</strong> {h(leave_note_display)}</p>
-                <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Người từ chối:</strong> {h(approver_name)}</p>
-                <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Lý do từ chối:</strong> {h(note)}</p>
+                <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Nhân viên:</strong> {emp_name} ({record['EmployeeId']})</p>
+                <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Phòng ban:</strong> {department}</p>
+                <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Ngày nghỉ:</strong> {record['DisplayDate']}</p>
+                <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Lý do xin nghỉ:</strong> {record['Reason']}</p>
+                <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Ghi chú của nhân viên:</strong> {leave_note_display}</p>
+                <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Người từ chối:</strong> {approver_name}</p>
+                <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Lý do từ chối:</strong> {note}</p>
             """
             if send_email(emp_email, subject, body, cc=[workflow[i] for i in range(idx + 1)]):
                 logger.info(f"✅ Rejection email sent to {emp_email} for leave request {token}")
@@ -1125,13 +1039,13 @@ def approve_leave(token):
                 subject = f"Yêu cầu nghỉ phép được duyệt - {emp_name}"
                 body = f"""
                     <h3 style="color: #333; font-size: 20px; margin-bottom: 15px;">Yêu cầu nghỉ phép được duyệt hoàn tất</h3>
-                    <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Nhân viên:</strong> {h(emp_name)} ({h(record['EmployeeId'])})</p>
-                    <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Phòng ban:</strong> {h(department)}</p>
-                    <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Ngày nghỉ:</strong> {h(record['DisplayDate'])}</p>
-                    <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Lý do xin nghỉ:</strong> {h(record['Reason'])}</p>
-                    <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Ghi chú của nhân viên:</strong> {h(leave_note_display)}</p>
-                    <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Người duyệt cuối cùng:</strong> {h(approver_name)}</p>
-                    <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Ghi chú của người duyệt:</strong> {h(note)}</p>
+                    <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Nhân viên:</strong> {emp_name} ({record['EmployeeId']})</p>
+                    <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Phòng ban:</strong> {department}</p>
+                    <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Ngày nghỉ:</strong> {record['DisplayDate']}</p>
+                    <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Lý do xin nghỉ:</strong> {record['Reason']}</p>
+                    <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Ghi chú của nhân viên:</strong> {leave_note_display}</p>
+                    <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Người duyệt cuối cùng:</strong> {approver_name}</p>
+                    <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Ghi chú của người duyệt:</strong> {note}</p>
                 """
                 final_cc = list(set(FINAL_CC_LISTS.get(record["Department"], []) + [emp_email]))
                 send_email(emp_email, subject, body, cc=final_cc)
@@ -1158,9 +1072,9 @@ def approve_leave(token):
         first_approver_info = f"""
         <h4>Thông tin duyệt lần đầu:</h4>
         <ul style="list-style-type: none; padding-left: 0;">
-            <li><strong>Người duyệt:</strong> {h(first_approver_name)}</li>
-            <li><strong>Thời gian:</strong> {h(first_approver_timestamp)}</li>
-            <li><strong>Ghi chú:</strong> {h(first_approver_note)}</li>
+            <li><strong>Người duyệt:</strong> {first_approver_name}</li>
+            <li><strong>Thời gian:</strong> {first_approver_timestamp}</li>
+            <li><strong>Ghi chú:</strong> {first_approver_note}</li>
         </ul>
         """
     leave_note_display = record.get("LeaveNote") or "Không có ghi chú"
@@ -1179,13 +1093,13 @@ def approve_leave(token):
     ul {{padding-left:20px;}}
     </style></head><body><div class="container">
         <h2>📋 Chi tiết đơn nghỉ phép</h2>
-        <p><strong>Người duyệt hiện tại:</strong> {h(current_approver_name)}</p>
+        <p><strong>Người duyệt hiện tại:</strong> {current_approver_name}</p>
         <table class="info-table" width="100%" style="border-collapse: collapse;">
-            <tr><th>Nhân viên</th><td>{h(record.get('EmployeeName'))} ({h(record.get('EmployeeId'))})</td></tr>
-            <tr><th>Phòng ban</th><td>{h(record.get('Department', 'N/A'))}</td></tr>
-            <tr><th>Ngày nghỉ</th><td>{h(record.get('DisplayDate', 'N/A'))}</td></tr>
-            <tr><th>Lý do</th><td>{h(record.get('Reason', ''))}</td></tr>
-            <tr><th>Ghi chú nhân viên</th><td>{h(leave_note_display)}</td></tr>
+            <tr><th>Nhân viên</th><td>{record.get('EmployeeName')} ({record.get('EmployeeId')})</td></tr>
+            <tr><th>Phòng ban</th><td>{record.get('Department', 'N/A')}</td></tr>
+            <tr><th>Ngày nghỉ</th><td>{record.get('DisplayDate', 'N/A')}</td></tr>
+            <tr><th>Lý do</th><td>{record.get('Reason', '')}</td></tr>
+            <tr><th>Ghi chú nhân viên</th><td>{leave_note_display}</td></tr>
         </table>
         {first_approver_info}
         <form method="POST" style="margin-top: 20px;">

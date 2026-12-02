@@ -155,33 +155,15 @@ def is_approval_expired(record):
 
 
 def expire_leave_request(record):
-    """Chuyển đơn "Chờ duyệt" đã quá hạn sang EXPIRED_STATUS và báo cho nhân viên.
-    Trả về True nếu đơn vừa được chuyển trạng thái (chỉ gửi email 1 lần)."""
-    now = datetime.now(VN_TZ)
+    """Chuyển đơn "Chờ duyệt" đã quá hạn sang EXPIRED_STATUS (không gửi email).
+    Trả về True nếu đơn vừa được chuyển trạng thái."""
     result = db.alt_checkins.update_one(
         {"_id": record["_id"], "Status": "Chờ duyệt"},
-        {"$set": {"Status": EXPIRED_STATUS, "ExpiredAt": now}}
+        {"$set": {"Status": EXPIRED_STATUS, "ExpiredAt": datetime.now(VN_TZ)}}
     )
     if result.modified_count == 0:
         return False
-
     logger.info(f"⌛ Đơn nghỉ phép {record.get('_id')} đã hết hạn duyệt.")
-    try:
-        employee = db.idx_collection.find_one({"EmployeeId": record.get("EmployeeId")})
-        emp_email = employee.get("Email") if employee else None
-        body = f"""
-            <h3 style="color: #333; font-size: 20px; margin-bottom: 15px;">Yêu cầu nghỉ phép đã hết hạn duyệt</h3>
-            <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Nhân viên:</strong> {h(record.get('EmployeeName'))} ({h(record.get('EmployeeId'))})</p>
-            <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Ngày nghỉ:</strong> {h(record.get('DisplayDate'))}</p>
-            <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Lý do:</strong> {h(record.get('Reason'))}</p>
-            <p style="color: #555; line-height: 1.6; font-size: 16px;">Yêu cầu không được xử lý trong {APPROVAL_EXPIRY_DAYS} ngày nên đã hết hạn.
-            Vui lòng liên hệ người duyệt hoặc gửi lại yêu cầu mới nếu vẫn cần nghỉ.</p>
-        """
-        if emp_email:
-            send_email(emp_email, f"Yêu cầu nghỉ phép hết hạn duyệt - {record.get('EmployeeName', '')}",
-                       body, cc=record.get("ApprovalWorkflow", []))
-    except Exception as e:
-        logger.error(f"❌ Lỗi gửi email hết hạn cho đơn {record.get('_id')}: {e}", exc_info=True)
     return True
 
 

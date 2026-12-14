@@ -209,7 +209,6 @@ def send_approval_notification(record, is_reminder=False):
         body = f"""
             <h3 style="color: #333; font-size: 20px; margin-bottom: 15px;">Yêu cầu nghỉ phép cần bạn duyệt</h3>
             <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Nhân viên:</strong> {emp_name} ({emp_id})</p>
-            <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Phòng ban:</strong> {department}</p>
             <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Ngày nghỉ:</strong> {record['DisplayDate']}</p>
             <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Lý do:</strong> {record['Reason']}</p>
             <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Ghi chú của nhân viên:</strong> {leave_note_display}</p>
@@ -994,7 +993,6 @@ def approve_leave(token):
             body = f"""
                 <h3 style="color: #333; font-size: 20px; margin-bottom: 15px;">Yêu cầu nghỉ phép bị từ chối</h3>
                 <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Nhân viên:</strong> {emp_name} ({record['EmployeeId']})</p>
-                <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Phòng ban:</strong> {department}</p>
                 <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Ngày nghỉ:</strong> {record['DisplayDate']}</p>
                 <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Lý do xin nghỉ:</strong> {record['Reason']}</p>
                 <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Ghi chú của nhân viên:</strong> {leave_note_display}</p>
@@ -1040,7 +1038,6 @@ def approve_leave(token):
                 body = f"""
                     <h3 style="color: #333; font-size: 20px; margin-bottom: 15px;">Yêu cầu nghỉ phép được duyệt hoàn tất</h3>
                     <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Nhân viên:</strong> {emp_name} ({record['EmployeeId']})</p>
-                    <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Phòng ban:</strong> {department}</p>
                     <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Ngày nghỉ:</strong> {record['DisplayDate']}</p>
                     <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Lý do xin nghỉ:</strong> {record['Reason']}</p>
                     <p style="color: #555; line-height: 1.6; font-size: 16px;"><strong>Ghi chú của nhân viên:</strong> {leave_note_display}</p>

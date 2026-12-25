@@ -37,9 +37,7 @@ const I18N = {
     already_checkout: "Đã check-out — không thể check-in lại hôm nay.",
     today_count_lbl: "Số lần hôm nay",
     addr_prefix: "📍 Vị trí: ",
-    locating: "⏳ Đang lấy vị trí chính xác, chờ vài giây...",
-    accuracy_ok: "🎯 Sai số khoảng {m} m",
-    accuracy_poor: "⚠️ Sai số khoảng {m} m, vị trí có thể chưa đúng. Hãy bật GPS, cho phép Vị trí chính xác rồi thử lại."
+    locating: "⏳ Đang lấy vị trí chính xác, chờ vài giây..."
   },
   en: {
     app_subtitle: "GPS attendance", title_checkin: "Check-in", title_leave: "Leave request",
@@ -67,9 +65,7 @@ const I18N = {
     already_checkout: "Already checked out — cannot check in again today.",
     today_count_lbl: "Today's count",
     addr_prefix: "📍 Location: ",
-    locating: "⏳ Getting an accurate location, a few seconds...",
-    accuracy_ok: "🎯 Accurate to about {m} m",
-    accuracy_poor: "⚠️ Accurate to about {m} m only, so the location may be wrong. Turn on GPS, allow Precise location and try again."
+    locating: "⏳ Getting an accurate location, a few seconds..."
   }
 };
 function detectLang() {
@@ -177,7 +173,7 @@ async function getAddress(lat, lng) {
 }
 
 const GOOD_ACCURACY = 20;    // mét: đủ tốt thì dừng ngay
-const POOR_ACCURACY = 100;   // mét: từ mức này thì cảnh báo
+const POOR_ACCURACY = 100;   // mét: từ mức này thì thu nhỏ bản đồ để thấy cả vùng sai số
 const LOCATION_WAIT = 8000;  // ms: chờ thêm kết quả tốt hơn sau kết quả đầu tiên
 
 /** Kết quả đầu tiên của điện thoại thường lấy theo Wi-Fi/trạm sóng, vài giây sau GPS mới chính xác. */
@@ -485,8 +481,7 @@ document.addEventListener("DOMContentLoaded", function() {
                     const accuracy = Math.round(position.coords.accuracy);
                     showMap(currentLat, currentLng, accuracy);
                     currentAddress = await getAddress(currentLat, currentLng);
-                    document.getElementById("addrInfo").innerText = t("addr_prefix") + currentAddress + "\n" +
-                        t(accuracy > POOR_ACCURACY ? "accuracy_poor" : "accuracy_ok", { m: accuracy });
+                    document.getElementById("addrInfo").innerText = t("addr_prefix") + currentAddress;
                     document.getElementById("checkinSection").style.display = "block";
                     startCamera(currentFacing)
                         .catch(err => { console.error("Lỗi camera:", err); });

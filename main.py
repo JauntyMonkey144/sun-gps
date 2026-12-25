@@ -14,6 +14,8 @@ from requests.adapters import HTTPAdapter # <<< THÊM DÒNG NÀY
 import firebase_admin
 from firebase_admin import credentials, messaging
 from apscheduler.schedulers.background import BackgroundScheduler
+from concurrent.futures import ThreadPoolExecutor
+import photo_store
 
 # ---- Configure Logging ----
 logging.basicConfig(level=logging.INFO) # Đổi sang INFO
@@ -52,6 +54,30 @@ MONGO_URI = os.environ['MONGO_URI']
 DB_NAME = os.environ['DB_NAME']
 client = MongoClient(MONGO_URI)
 db = client[DB_NAME]
+
+# ---- Ảnh chấm công trên OneDrive (chưa cấu hình MS_* thì ảnh vẫn nằm trong MongoDB như cũ) ----
+photo_drive = photo_store.from_env()
+photo_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="photo")
+
+def move_photo_safely(record_id):
+    """Chuyển ảnh sang OneDrive. Lỗi thì ảnh còn nguyên trong MongoDB, retry_pending_photos sẽ thử lại."""
+    try:
+        photo_store.move_photo(photo_drive, db.alt_checkins, record_id)
+    except Exception as e:
+        logger.error(f"❌ Chưa chuyển được ảnh của {record_id} sang OneDrive: {e}")
+
+def retry_pending_photos():
+    """Thử lại ảnh chưa lên OneDrive trong 3 ngày gần đây. Ảnh cũ hơn do migrate_photos.py chuyển."""
+    now = datetime.now(VN_TZ)
+    recent = {"Timestamp": {"$gte": now - timedelta(days=3), "$lte": now - timedelta(minutes=5)}}
+    for rec in list(db.alt_checkins.find({**recent, **photo_store.PENDING}, {"_id": 1}).limit(50)):
+        move_photo_safely(rec["_id"])
+
+def ensure_indexes():
+    """Index cho kiểm tra check-in và cho trang danh sách chấm công (dùng chung database)."""
+    db.alt_checkins.create_index([("EmployeeId", 1), ("CheckinDate", 1)])
+    db.alt_checkins.create_index([("CheckinDate", 1)])
+    db.alt_checkins.create_index([("Timestamp", 1)])
 
 # ---- (THÊM MỚI) Cấu hình HTTP Client với Connection Pool lớn hơn ----
 # Tạo một session tùy chỉnh
@@ -816,7 +842,7 @@ def checkin():
     else:
         return jsonify({"message": "❌ Loại check không hợp lệ"}), 400
 
-    db.alt_checkins.insert_one({
+    new_record = db.alt_checkins.insert_one({
         "EmployeeId": emp_id, 
         "EmployeeName": employee.get("EmployeeName"),
         "Latitude": data.get("Latitude"), 
@@ -832,6 +858,9 @@ def checkin():
         "CheckinNote": data.get("CheckinNote", ""), 
         "CheckType": check_type,
     })
+    # Đẩy ảnh lên OneDrive ở luồng nền để nhân viên không phải chờ
+    if photo_drive and data.get("FaceImage"):
+        photo_pool.submit(move_photo_safely, new_record.inserted_id)
 
     if check_type == 'checkout':
         return jsonify({
@@ -1296,6 +1325,10 @@ if not app.debug:
         
         scheduler.add_job(schedule_overdue_leave_reminder, 'cron', day_of_week='mon-sat', hour=9, minute=0)
         
+        scheduler.add_job(ensure_indexes, misfire_grace_time=None)  # chạy một lần khi khởi động
+        if photo_drive:
+            scheduler.add_job(retry_pending_photos, 'interval', minutes=10)
+
         # (Để test) Chạy 5 phút một lần
         # scheduler.add_job(schedule_checkin_reminder, 'interval', minutes=5)
         # scheduler.add_job(schedule_checkout_reminder, 'interval', minutes=5)

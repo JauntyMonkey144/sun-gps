@@ -5,6 +5,7 @@ from flask_cors import CORS
 from pymongo import MongoClient
 from werkzeug.security import generate_password_hash, check_password_hash
 from flask import get_flashed_messages
+import math
 import os, requests, uuid, json # Đã thêm lại json
 from functools import wraps
 import logging
@@ -448,9 +449,29 @@ def schedule_overdue_leave_reminder():
 
         logger.info(f"[Scheduler] Hoàn tất gửi {len(overdue_requests)} nhắc nhở quá hạn.")
 
+# ---- Nơi quen thuộc: toạ độ trong bán kính (mét) thì dùng đúng địa chỉ này ----
+# HERE chọn số nhà gần toạ độ nhất, nên GPS lệch 10-20 m là ra số nhà khác.
+KNOWN_PLACES = [
+    {"lat": 10.84297, "lng": 106.62094, "radius": 80,
+     "address": "Công ty TNHH Tự Động Hóa Mặt Trời, 15E6 Đường DN4-2, Tổ 10 KP 4 KDC An Sương, Phường Đông Hưng Thuận, TP.HCM"},
+]
+
+def known_address(lat, lng):
+    """Địa chỉ của nơi quen thuộc gần nhất chứa toạ độ này, hoặc None."""
+    try:
+        lat, lng = float(lat), float(lng)
+    except (TypeError, ValueError):
+        return None
+    def meters(p):
+        return math.hypot((lat - p["lat"]) * 111320, (lng - p["lng"]) * 111320 * math.cos(math.radians(lat)))
+    inside = [p for p in KNOWN_PLACES if meters(p) <= p["radius"]]
+    return min(inside, key=meters)["address"] if inside else None
+
 # ---- Hàm lấy địa chỉ từ lat/lng (CẬP NHẬT SANG HERE MAPS) ----
 def get_address_from_latlng(lat, lng):
     if not lat or not lng: return ""
+    known = known_address(lat, lng)
+    if known: return known
     
     here_api_key = HERE_API_KEY
     

@@ -1,5 +1,5 @@
 // --- BIẾN TOÀN CỤC ---
-let map, marker, currentLat, currentLng, currentAddress, capturedImage = null;
+let map, marker, accuracyCircle, currentLat, currentLng, currentAddress, capturedImage = null;
 let empDataGlobal = null;
 let actionType = null;
 let selectedCheckType = null;
@@ -36,7 +36,10 @@ const I18N = {
     count_line: "Hôm nay: Check-in {cin}/9 · Check-out {cout}/1",
     already_checkout: "Đã check-out — không thể check-in lại hôm nay.",
     today_count_lbl: "Số lần hôm nay",
-    addr_prefix: "📍 Vị trí: "
+    addr_prefix: "📍 Vị trí: ",
+    locating: "⏳ Đang lấy vị trí chính xác, chờ vài giây...",
+    accuracy_ok: "🎯 Sai số khoảng {m} m",
+    accuracy_poor: "⚠️ Sai số khoảng {m} m, vị trí có thể chưa đúng. Hãy bật GPS, cho phép Vị trí chính xác rồi thử lại."
   },
   en: {
     app_subtitle: "GPS attendance", title_checkin: "Check-in", title_leave: "Leave request",
@@ -63,7 +66,10 @@ const I18N = {
     count_line: "Today: Check-in {cin}/9 · Check-out {cout}/1",
     already_checkout: "Already checked out — cannot check in again today.",
     today_count_lbl: "Today's count",
-    addr_prefix: "📍 Location: "
+    addr_prefix: "📍 Location: ",
+    locating: "⏳ Getting an accurate location, a few seconds...",
+    accuracy_ok: "🎯 Accurate to about {m} m",
+    accuracy_poor: "⚠️ Accurate to about {m} m only, so the location may be wrong. Turn on GPS, allow Precise location and try again."
   }
 };
 function detectLang() {
@@ -170,8 +176,27 @@ async function getAddress(lat, lng) {
     }
 }
 
+const GOOD_ACCURACY = 20;    // mét: đủ tốt thì dừng ngay
+const POOR_ACCURACY = 100;   // mét: từ mức này thì cảnh báo
+const LOCATION_WAIT = 8000;  // ms: chờ thêm kết quả tốt hơn sau kết quả đầu tiên
+
+/** Kết quả đầu tiên của điện thoại thường lấy theo Wi-Fi/trạm sóng, vài giây sau GPS mới chính xác. */
+function getBestPosition() {
+    return new Promise((resolve, reject) => {
+        let best = null, timer = null;
+        const stop = () => { clearTimeout(timer); navigator.geolocation.clearWatch(watchId); };
+        const watchId = navigator.geolocation.watchPosition((position) => {
+            if (!best) timer = setTimeout(() => { stop(); resolve(best); }, LOCATION_WAIT);
+            if (!best || position.coords.accuracy < best.coords.accuracy) best = position;
+            if (best.coords.accuracy <= GOOD_ACCURACY) { stop(); resolve(best); }
+        }, (err) => {
+            if (!best) { stop(); reject(err); }
+        }, { enableHighAccuracy: true, timeout: 30000, maximumAge: 0 });
+    });
+}
+
 // --- ĐÃ CẬP NHẬT: Hiển thị bản đồ chi tiết và khắc phục lỗi ngôn ngữ ---
-function showMap(lat, lng) {
+function showMap(lat, lng, accuracy) {
     document.getElementById("map").style.display = "block";
 
     // Leaflet làm khung hiển thị, ảnh bản đồ lấy từ HERE qua proxy của server.
@@ -187,6 +212,7 @@ function showMap(lat, lng) {
         }).addTo(map);
 
         marker = L.marker([lat, lng]).addTo(map);
+        accuracyCircle = L.circle([lat, lng], { radius: accuracy, weight: 1, fillOpacity: 0.12 }).addTo(map);
 
         window.addEventListener('resize', () => map.invalidateSize());
         setTimeout(() => map.invalidateSize(), 100);
@@ -194,7 +220,9 @@ function showMap(lat, lng) {
     } else {
         map.setView([lat, lng], 18);
         marker.setLatLng([lat, lng]);
+        accuracyCircle.setLatLng([lat, lng]).setRadius(accuracy);
     }
+    if (accuracy > POOR_ACCURACY) map.fitBounds(accuracyCircle.getBounds());
 }
 
 function resetCheckTypeButtons() {
@@ -449,12 +477,16 @@ document.addEventListener("DOMContentLoaded", function() {
                 document.getElementById('startCheckinBtn').disabled = true;
                 document.getElementById('startCheckoutBtn').disabled = true;
 
-                navigator.geolocation.getCurrentPosition(async (position) => {
+                showStatusMessage(t("locating"));
+                getBestPosition().then(async (position) => {
+                    document.getElementById("status").innerText = "";
                     currentLat = position.coords.latitude;
                     currentLng = position.coords.longitude;
-                    showMap(currentLat, currentLng);
+                    const accuracy = Math.round(position.coords.accuracy);
+                    showMap(currentLat, currentLng, accuracy);
                     currentAddress = await getAddress(currentLat, currentLng);
-                    document.getElementById("addrInfo").innerText = t("addr_prefix") + currentAddress;
+                    document.getElementById("addrInfo").innerText = t("addr_prefix") + currentAddress + "\n" +
+                        t(accuracy > POOR_ACCURACY ? "accuracy_poor" : "accuracy_ok", { m: accuracy });
                     document.getElementById("checkinSection").style.display = "block";
                     startCamera(currentFacing)
                         .catch(err => { console.error("Lỗi camera:", err); });
@@ -462,11 +494,12 @@ document.addEventListener("DOMContentLoaded", function() {
                     checkinState = 2;
                     reEnableButtons();
 
-                }, (err) => {
+                }).catch((err) => {
+                    console.error("Lỗi vị trí:", err);
                     showStatusMessage("❌ Không thể lấy vị trí.", true);
                     resetCheckTypeButtons();
                     reEnableButtons();
-                }, { enableHighAccuracy: true });
+                });
             }
             else if (checkinState === 2) {
                 if (!capturedImage) {

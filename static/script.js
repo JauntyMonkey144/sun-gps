@@ -37,7 +37,7 @@ const I18N = {
     already_checkout: "Đã check-out — không thể check-in lại hôm nay.",
     today_count_lbl: "Số lần hôm nay",
     addr_prefix: "📍 Vị trí: ",
-    locating: "⏳ Đang lấy vị trí chính xác, chờ vài giây..."
+    locating: "⏳ Đang lấy vị trí..."
   },
   en: {
     app_subtitle: "GPS attendance", title_checkin: "Check-in", title_leave: "Leave request",
@@ -65,7 +65,7 @@ const I18N = {
     already_checkout: "Already checked out — cannot check in again today.",
     today_count_lbl: "Today's count",
     addr_prefix: "📍 Location: ",
-    locating: "⏳ Getting an accurate location, a few seconds..."
+    locating: "⏳ Getting your location..."
   }
 };
 function detectLang() {
@@ -172,22 +172,51 @@ async function getAddress(lat, lng) {
     }
 }
 
-const GOOD_ACCURACY = 20;    // mét: đủ tốt thì dừng ngay
+const GOOD_ACCURACY = 30;    // mét: đủ tốt thì dùng ngay
 const POOR_ACCURACY = 100;   // mét: từ mức này thì thu nhỏ bản đồ để thấy cả vùng sai số
-const LOCATION_WAIT = 8000;  // ms: chờ thêm kết quả tốt hơn sau kết quả đầu tiên
+const LOCATION_WAIT = 2000;  // ms: chờ kết quả tốt hơn tối đa bấy lâu kể từ kết quả đầu tiên
+let locating = null;         // lần tìm vị trí đang chạy
 
-/** Kết quả đầu tiên của điện thoại thường lấy theo Wi-Fi/trạm sóng, vài giây sau GPS mới chính xác. */
+/** Tìm vị trí ngay khi chọn Check In/Out, để lúc bấm Xác nhận thường đã có sẵn. */
+function startLocating() {
+    stopLocating();
+    const search = { best: null, firstAt: 0, error: null, onUpdate: () => {} };
+    locating = search;
+    if (!navigator.geolocation) { search.error = new Error("Trình duyệt không hỗ trợ định vị"); return; }
+    search.watchId = navigator.geolocation.watchPosition((position) => {
+        const best = search.best;
+        if (!best) search.firstAt = Date.now();
+        // Kết quả cũ quá 15 giây thì thay bằng kết quả mới, phòng khi nhân viên đang di chuyển
+        if (!best || position.coords.accuracy <= best.coords.accuracy || position.timestamp - best.timestamp > 15000) search.best = position;
+        search.onUpdate();
+    }, (err) => {
+        search.error = err;
+        search.onUpdate();
+    }, { enableHighAccuracy: true, timeout: 30000, maximumAge: 0 });
+}
+function stopLocating() {
+    if (locating && navigator.geolocation) navigator.geolocation.clearWatch(locating.watchId);
+    locating = null;
+}
+
+/** Vị trí tốt nhất có được: ngay lập tức nếu đã đủ tốt, không thì chờ tối đa LOCATION_WAIT. */
 function getBestPosition() {
+    if (!locating || (locating.error && !locating.best)) startLocating();
+    const search = locating;
     return new Promise((resolve, reject) => {
-        let best = null, timer = null;
-        const stop = () => { clearTimeout(timer); navigator.geolocation.clearWatch(watchId); };
-        const watchId = navigator.geolocation.watchPosition((position) => {
-            if (!best) timer = setTimeout(() => { stop(); resolve(best); }, LOCATION_WAIT);
-            if (!best || position.coords.accuracy < best.coords.accuracy) best = position;
-            if (best.coords.accuracy <= GOOD_ACCURACY) { stop(); resolve(best); }
-        }, (err) => {
-            if (!best) { stop(); reject(err); }
-        }, { enableHighAccuracy: true, timeout: 30000, maximumAge: 0 });
+        let timer = null;
+        const finish = () => {
+            clearTimeout(timer);
+            search.onUpdate = () => {};
+            if (locating === search) stopLocating();
+            search.best ? resolve(search.best) : reject(search.error);
+        };
+        search.onUpdate = () => {
+            if (search.best && search.best.coords.accuracy <= GOOD_ACCURACY) finish();
+            else if (search.best) timer = timer || setTimeout(finish, Math.max(0, LOCATION_WAIT - (Date.now() - search.firstAt)));
+            else if (search.error) finish();
+        };
+        search.onUpdate();
     });
 }
 
@@ -231,6 +260,7 @@ function resetCheckTypeButtons() {
         checkoutBtn.classList.remove('selected');
     }
     selectedCheckType = null;
+    stopLocating();
 }
 
 function updateCheckTypeSelection(selectionType) {
@@ -238,6 +268,7 @@ function updateCheckTypeSelection(selectionType) {
     const checkoutBtn = document.getElementById('startCheckoutBtn');
 
     selectedCheckType = selectionType;
+    if (!locating || locating.error) startLocating();
 
     if (selectionType === 'checkin') {
         checkinBtn.classList.add('selected');
@@ -474,14 +505,20 @@ document.addEventListener("DOMContentLoaded", function() {
                 document.getElementById('startCheckoutBtn').disabled = true;
 
                 showStatusMessage(t("locating"));
-                getBestPosition().then(async (position) => {
+                getBestPosition().then((position) => {
                     document.getElementById("status").innerText = "";
                     currentLat = position.coords.latitude;
                     currentLng = position.coords.longitude;
                     const accuracy = Math.round(position.coords.accuracy);
                     showMap(currentLat, currentLng, accuracy);
-                    currentAddress = await getAddress(currentLat, currentLng);
-                    document.getElementById("addrInfo").innerText = t("addr_prefix") + currentAddress;
+                    // Không đợi địa chỉ: mở camera ngay, địa chỉ hiện sau
+                    const lat = currentLat, lng = currentLng;
+                    document.getElementById("addrInfo").innerText = t("addr_prefix") + "...";
+                    getAddress(lat, lng).then((address) => {
+                        if (lat !== currentLat || lng !== currentLng) return;
+                        currentAddress = address;
+                        document.getElementById("addrInfo").innerText = t("addr_prefix") + address;
+                    });
                     document.getElementById("checkinSection").style.display = "block";
                     startCamera(currentFacing)
                         .catch(err => { console.error("Lỗi camera:", err); });

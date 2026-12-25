@@ -1,110 +1,74 @@
-"""Lưu / đọc ảnh chấm công trên OneDrive của công ty qua Microsoft Graph.
+"""Lưu / đọc ảnh chấm công trên Cloudflare R2 (kho file tương thích S3).
 
 File này giống hệt nhau ở 2 repo sun-gps và read_gps_data; sửa một bên thì sửa cả bên kia.
 
 Biến môi trường (thiếu một biến là tính năng tự tắt, ảnh vẫn nằm trong MongoDB như cũ):
-  MS_TENANT_ID, MS_CLIENT_ID, MS_CLIENT_SECRET : ứng dụng đăng ký trong Microsoft Entra
-  MS_DRIVE_ID, MS_FOLDER_ID : OneDrive và thư mục chứa ảnh. Cách lấy: xem HUONG_DAN_ONEDRIVE.md
+  R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET : xem HUONG_DAN_R2.md
 """
 import base64
 import binascii
+import hashlib
 import os
 import re
-import threading
-import time
-from urllib.parse import quote
 
-import requests
+import boto3
+from botocore.config import Config
+from botocore.exceptions import BotoCoreError, ClientError
 
-ENV = ("MS_TENANT_ID", "MS_CLIENT_ID", "MS_CLIENT_SECRET", "MS_DRIVE_ID", "MS_FOLDER_ID")
-GRAPH = "https://graph.microsoft.com/v1.0"
-LOGIN = "https://login.microsoftonline.com"
-TIMEOUT = (5, 30)
-MAX_TRIES = 4
-MAX_WAIT = 60  # giây, trần cho mỗi lần chờ theo Retry-After
+ENV = ("R2_ACCOUNT_ID", "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_BUCKET")
+ENDPOINT = "https://{}.r2.cloudflarestorage.com"
 
 
 class PhotoStoreError(Exception):
     pass
 
 
-class OneDrive:
-    def __init__(self, tenant, client_id, client_secret, drive_id, folder_id):
-        self.tenant, self.client_id, self._secret = tenant, client_id, client_secret
-        self._folder = f"{GRAPH}/drives/{quote(drive_id)}/items/{quote(folder_id)}"
-        self._lock = threading.Lock()
-        self._token, self._token_until = None, 0
+class R2:
+    def __init__(self, account_id, key_id, secret, bucket):
+        self.bucket = bucket
+        self._s3 = boto3.client(
+            "s3", endpoint_url=ENDPOINT.format(account_id), region_name="auto",
+            aws_access_key_id=key_id, aws_secret_access_key=secret,
+            config=Config(connect_timeout=5, read_timeout=30, max_pool_connections=16,
+                          retries={"mode": "standard", "max_attempts": 4},
+                          request_checksum_calculation="when_required", response_checksum_validation="when_required"))
 
-    # ---- Nội bộ ----
-    def _get_token(self, renew=False):
-        with self._lock:
-            if renew or not self._token or time.time() > self._token_until:
-                r = requests.post(
-                    f"{LOGIN}/{self.tenant}/oauth2/v2.0/token",
-                    data={"client_id": self.client_id, "client_secret": self._secret,
-                          "scope": "https://graph.microsoft.com/.default", "grant_type": "client_credentials"},
-                    timeout=TIMEOUT)
-                if r.status_code != 200:
-                    raise PhotoStoreError(f"Không đăng nhập được Microsoft ({r.status_code}): {_reason(r)}")
-                body = r.json()
-                self._token = body["access_token"]
-                self._token_until = time.time() + int(body.get("expires_in", 3600)) - 300
-            return self._token
+    def _call(self, name, **kw):
+        try:
+            result = getattr(self._s3, name)(Bucket=self.bucket, **kw)
+            return result["Body"].read() if name == "get_object" else result
+        except ClientError as e:
+            err = e.response.get("Error", {})
+            raise PhotoStoreError(f"R2 trả lỗi {err.get('Code')}: {err.get('Message')}") from e
+        except BotoCoreError as e:
+            raise PhotoStoreError(f"Không kết nối được R2: {type(e).__name__}") from e
 
-    def _call(self, method, url, **kw):
-        headers = kw.pop("headers", {})
-        renew = False
-        for attempt in range(1, MAX_TRIES + 1):
-            wait = 2 ** attempt
-            try:
-                r = requests.request(method, url, timeout=TIMEOUT, headers={
-                    **headers, "Authorization": f"Bearer {self._get_token(renew)}",
-                    "User-Agent": "NONISV|AttendancePhotos|1.0"}, **kw)
-            except requests.RequestException as e:
-                if attempt == MAX_TRIES:
-                    raise PhotoStoreError(f"Không kết nối được OneDrive: {type(e).__name__}") from e
-            else:
-                if r.ok:
-                    return r
-                renew = r.status_code == 401
-                if attempt == MAX_TRIES or r.status_code not in (401, 429, 500, 502, 503, 504):
-                    raise PhotoStoreError(f"OneDrive trả lỗi {r.status_code}: {_reason(r)}")
-                if renew:
-                    wait = 0
-                elif r.headers.get("Retry-After", "").isdigit():
-                    wait = int(r.headers["Retry-After"])
-            time.sleep(min(wait, MAX_WAIT))
-
-    # ---- Dùng bên ngoài (path tính từ thư mục ảnh) ----
     def upload(self, path, data):
-        """Trùng đường dẫn thì ghi đè nên chạy lại không sinh file thừa."""
-        item = self._call("PUT", f"{self._folder}:/{quote(path)}:/content",
-                          data=data, headers={"Content-Type": "image/jpeg"}).json()
-        if item.get("size") != len(data):
-            raise PhotoStoreError(f"Dung lượng trên OneDrive không khớp ({item.get('size')} / {len(data)} byte)")
+        """R2 tự từ chối nếu dữ liệu nhận được sai MD5. Trùng đường dẫn thì ghi đè nên chạy lại không sinh file thừa."""
+        md5 = base64.b64encode(hashlib.md5(data).digest()).decode()
+        self._call("put_object", Key=path, Body=data, ContentType="image/jpeg", ContentMD5=md5)
 
     def download(self, path):
-        # requests tự bỏ header Authorization khi Graph chuyển hướng sang máy chủ file
-        return self._call("GET", f"{self._folder}:/{quote(path)}:/content").content
+        return self._call("get_object", Key=path)
 
     def delete(self, path):
-        self._call("DELETE", f"{self._folder}:/{quote(path)}")
+        self._call("delete_object", Key=path)
 
-
-def _reason(r):
-    try:
-        body = r.json()
-        err = body.get("error")
-        msg = err.get("message") if isinstance(err, dict) else body.get("error_description") or err
-        return str(msg).splitlines()[0][:200]
-    except (ValueError, AttributeError, IndexError):
-        return r.reason
+    def sizes(self):
+        """{đường dẫn: số byte} của mọi file trong bucket."""
+        found, page = {}, {}
+        while True:
+            r = self._call("list_objects_v2", **page)
+            found.update((o["Key"], o["Size"]) for o in r.get("Contents", []))
+            if not r.get("IsTruncated"):
+                return found
+            page = {"ContinuationToken": r["NextContinuationToken"]}
 
 
 def from_env():
-    """OneDrive đã cấu hình, hoặc None nếu thiếu biến môi trường."""
+    """Kho R2 đã cấu hình, hoặc None nếu thiếu biến môi trường."""
     need = [os.environ.get(k, "").strip() for k in ENV]
-    return OneDrive(*need) if all(need) else None
+    return R2(*need) if all(need) else None
 
 
 def decode_photo(value):
@@ -128,15 +92,16 @@ def photo_path(rec):
     return f"{y}/{m}/{name}.jpg"
 
 
-# Bản ghi còn FaceImage dạng chuỗi = ảnh chưa được chuyển
-PENDING = {"FaceImage": {"$type": "string", "$ne": ""}}
+# Bản ghi còn ảnh trong MongoDB. "data:," là ảnh rỗng, do bấm chụp khi camera chưa lên hình.
+EMPTY = ["", "data:,"]
+PENDING = {"FaceImage": {"$type": "string", "$nin": EMPTY}}
 PATH_FIELDS = {"FaceImage": 1, "CheckinDate": 1, "CreationTime": 1, "EmployeeId": 1, "CheckType": 1}
 
 
 def move_photo(store, collection, record_id, before_upload=None, verify=False):
-    """Chuyển ảnh của một bản ghi từ MongoDB sang OneDrive, để lại PhotoPath trong bản ghi. Trả về số byte ảnh, 0 nếu không còn gì để chuyển.
+    """Chuyển ảnh của một bản ghi từ MongoDB sang R2, để lại PhotoPath trong bản ghi. Trả về số byte ảnh, 0 nếu không còn gì để chuyển.
 
-    Chỉ xoá ảnh khỏi MongoDB sau khi OneDrive đã nhận đủ; lỗi giữa chừng thì ảnh vẫn còn nguyên trong MongoDB.
+    Chỉ xoá ảnh khỏi MongoDB sau khi R2 đã nhận đủ; lỗi giữa chừng thì ảnh vẫn còn nguyên trong MongoDB.
     """
     rec = collection.find_one({"_id": record_id, **PENDING}, PATH_FIELDS)
     if not rec:
@@ -146,7 +111,7 @@ def move_photo(store, collection, record_id, before_upload=None, verify=False):
         before_upload(path, data)
     store.upload(path, data)
     if verify and store.download(path) != data:
-        raise PhotoStoreError("Ảnh tải lại từ OneDrive khác ảnh gốc")
+        raise PhotoStoreError("Ảnh tải lại từ R2 khác ảnh gốc")
     collection.update_one({"_id": record_id},
                           {"$set": {"PhotoPath": path}, "$unset": {"FaceImage": ""}})
     return len(data)

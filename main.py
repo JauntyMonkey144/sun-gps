@@ -55,27 +55,26 @@ DB_NAME = os.environ['DB_NAME']
 client = MongoClient(MONGO_URI)
 db = client[DB_NAME]
 
-# ---- Ảnh chấm công trên OneDrive (chưa cấu hình MS_* thì ảnh vẫn nằm trong MongoDB như cũ) ----
-photo_drive = photo_store.from_env()
+# ---- Ảnh chấm công trên Cloudflare R2 (chưa cấu hình R2_* thì ảnh vẫn nằm trong MongoDB như cũ) ----
+photo_bucket = photo_store.from_env()
 photo_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="photo")
 
 def move_photo_safely(record_id):
-    """Chuyển ảnh sang OneDrive. Lỗi thì ảnh còn nguyên trong MongoDB, retry_pending_photos sẽ thử lại."""
+    """Chuyển ảnh sang R2. Lỗi thì ảnh còn nguyên trong MongoDB, retry_pending_photos sẽ thử lại."""
     try:
-        photo_store.move_photo(photo_drive, db.alt_checkins, record_id)
+        photo_store.move_photo(photo_bucket, db.alt_checkins, record_id)
     except Exception as e:
-        logger.error(f"❌ Chưa chuyển được ảnh của {record_id} sang OneDrive: {e}")
+        logger.error(f"❌ Chưa chuyển được ảnh của {record_id} sang R2: {e}")
 
 def retry_pending_photos():
-    """Thử lại ảnh chưa lên OneDrive trong 3 ngày gần đây. Ảnh cũ hơn do migrate_photos.py chuyển."""
+    """Thử lại ảnh chưa lên R2 trong 3 ngày gần đây. Ảnh cũ hơn do migrate_photos.py chuyển."""
     now = datetime.now(VN_TZ)
     recent = {"Timestamp": {"$gte": now - timedelta(days=3), "$lte": now - timedelta(minutes=5)}}
     for rec in list(db.alt_checkins.find({**recent, **photo_store.PENDING}, {"_id": 1}).limit(50)):
         move_photo_safely(rec["_id"])
 
 def ensure_indexes():
-    """Index cho kiểm tra check-in và cho trang danh sách chấm công (dùng chung database)."""
-    db.alt_checkins.create_index([("EmployeeId", 1), ("CheckinDate", 1)])
+    """Index cho trang danh sách chấm công (dùng chung database) và cho retry_pending_photos."""
     db.alt_checkins.create_index([("CheckinDate", 1)])
     db.alt_checkins.create_index([("Timestamp", 1)])
 
@@ -858,8 +857,8 @@ def checkin():
         "CheckinNote": data.get("CheckinNote", ""), 
         "CheckType": check_type,
     })
-    # Đẩy ảnh lên OneDrive ở luồng nền để nhân viên không phải chờ
-    if photo_drive and data.get("FaceImage"):
+    # Đẩy ảnh lên R2 ở luồng nền để nhân viên không phải chờ
+    if photo_bucket and data.get("FaceImage"):
         photo_pool.submit(move_photo_safely, new_record.inserted_id)
 
     if check_type == 'checkout':
@@ -1326,7 +1325,7 @@ if not app.debug:
         scheduler.add_job(schedule_overdue_leave_reminder, 'cron', day_of_week='mon-sat', hour=9, minute=0)
         
         scheduler.add_job(ensure_indexes, misfire_grace_time=None)  # chạy một lần khi khởi động
-        if photo_drive:
+        if photo_bucket:
             scheduler.add_job(retry_pending_photos, 'interval', minutes=10)
 
         # (Để test) Chạy 5 phút một lần

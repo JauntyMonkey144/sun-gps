@@ -37,7 +37,8 @@ const I18N = {
     already_checkout: "Đã check-out — không thể check-in lại hôm nay.",
     today_count_lbl: "Số lần hôm nay",
     addr_prefix: "📍 Vị trí: ",
-    locating: "⏳ Đang lấy vị trí..."
+    locating: "⏳ Đang lấy vị trí...",
+    choose_type: "❌ Vui lòng chọn Check In hoặc Check Out trước!"
   },
   en: {
     app_subtitle: "GPS attendance", title_checkin: "Check-in", title_leave: "Leave request",
@@ -65,7 +66,8 @@ const I18N = {
     already_checkout: "Already checked out — cannot check in again today.",
     today_count_lbl: "Today's count",
     addr_prefix: "📍 Location: ",
-    locating: "⏳ Getting your location..."
+    locating: "⏳ Getting your location...",
+    choose_type: "❌ Please choose Check In or Check Out first!"
   }
 };
 function detectLang() {
@@ -500,6 +502,11 @@ document.addEventListener("DOMContentLoaded", function() {
         const reEnableButtons = () => { confirmBtn.disabled = false; cancelBtn.disabled = false; };
 
         if (actionType === "checkin") {
+            if (!selectedCheckType) {
+                showStatusMessage(t("choose_type"), true);
+                reEnableButtons();
+                return;
+            }
             if (checkinState === 1) {
                 document.getElementById('startCheckinBtn').disabled = true;
                 document.getElementById('startCheckoutBtn').disabled = true;
